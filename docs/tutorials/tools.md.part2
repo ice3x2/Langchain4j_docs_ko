@@ -1,0 +1,575 @@
+## 고수준 도구 API
+높은 수준의 추상화에서는 Java 메서드에 `@Tool` 어노테이션을 달고
+[AI Service](/tutorials/ai-services#tools-function-calling)를 생성할 때 지정할 수 있습니다.
+
+AI Service는 자동으로 이러한 메서드를 `ToolSpecification`으로 변환하고
+LLM과의 각 상호작용 요청에 포함시킵니다.
+LLM이 도구를 호출하기로 결정하면, AI Service가 자동으로 적절한 메서드를 실행하고,
+메서드의 반환값(있는 경우)이 LLM에 다시 전송됩니다.
+구현 세부사항은 `DefaultToolExecutor`에서 찾을 수 있습니다.
+
+몇 가지 도구 예시:
+```java
+@Tool("쿼리가 주어지면 관련 URL을 위해 Google을 검색합니다")
+public List<String> searchGoogle(@P("검색 쿼리") String query) {
+    return googleSearchService.search(query);
+}
+
+@Tool("URL이 주어지면 웹 페이지의 콘텐츠를 반환합니다")
+public String getWebPageContent(@P("페이지의 URL") String url) {
+    Document jsoupDocument = Jsoup.connect(url).get();
+    return jsoupDocument.body().text();
+}
+```
+
+### 도구 메서드 제한사항
+`@Tool`로 어노테이션된 메서드는:
+- 정적(static) 또는 비정적(non-static)일 수 있습니다
+- 어떤 가시성(public, private 등)이든 가질 수 있습니다.
+
+### 도구 메서드 매개변수
+`@Tool`로 어노테이션된 메서드는 다양한 타입의 매개변수를 여러 개 받을 수 있습니다:
+- 기본 타입: `int`, `double` 등
+- 객체 타입: `String`, `Integer`, `Double` 등
+- 커스텀 POJO (중첩된 POJO를 포함할 수 있음)
+- `enum`
+- `List<T>`/`Set<T>` (여기서 `T`는 위에서 언급한 타입 중 하나)
+- `Map<K,V>` (매개변수 설명에서 `@P`로 `K`와 `V`의 타입을 수동으로 지정해야 함)
+
+매개변수가 없는 메서드도 지원됩니다.
+
+#### 필수 및 선택적
+
+기본적으로 모든 도구 메서드 매개변수는 **_필수_**로 간주됩니다.
+이는 LLM이 해당 매개변수에 대한 값을 생성해야 함을 의미합니다.
+매개변수는 `@P(required = false)`로 어노테이션하여 선택적으로 만들 수 있습니다:
+```java
+@Tool
+void getTemperature(String location, @P(value = "온도의 단위", required = false) Unit unit) {
+    ...
+}
+```
+
+복잡한 매개변수의 필드와 하위 필드도 기본적으로 **_필수_**로 간주됩니다.
+필드를 `@JsonProperty(required = false)`로 어노테이션하여 선택적으로 만들 수 있습니다:
+```java
+record User(String name, @JsonProperty(required = false) String email) {}
+
+@Tool
+void add(User user) {
+    ...
+}
+```
+
+:::note
+[구조화된 출력](/tutorials/structured-outputs)과 함께 사용될 때,
+모든 필드와 하위 필드는 기본적으로 **_선택적_**으로 간주됩니다.
+:::
+
+재귀적 매개변수(예: `Set<Person> children` 필드를 가진 `Person` 클래스)는
+현재 OpenAI에서만 지원됩니다.
+
+### 도구 메서드 반환 타입
+`@Tool`로 어노테이션된 메서드는 `void`를 포함한 모든 타입을 반환할 수 있습니다.
+메서드가 `void` 반환 타입을 가지면, 메서드가 성공적으로 반환되면 "Success" 문자열이 LLM에 전송됩니다.
+
+메서드가 `String` 반환 타입을 가지면, 반환된 값은 변환 없이 그대로 LLM에 전송됩니다.
+
+다른 반환 타입의 경우, 반환된 값은 LLM에 전송되기 전에 JSON 문자열로 변환됩니다.
+
+### 다른 AI 서비스를 위한 도구로서의 AI 서비스
+
+AI 서비스는 다른 AI 서비스의 도구로도 사용될 수 있습니다. 이는 많은 에이전트 사용 사례에서 유용할 수 있으며, 한 AI 서비스가 특정 작업을 수행하기 위해 더 전문화된 다른 AI 서비스의 도움을 요청할 수 있습니다. 예를 들어, 다음과 같은 AI 서비스를 정의한 경우:
+
+```java
+    interface RouterAgent {
+
+        @dev.langchain4j.service.UserMessage("""
+            다음 사용자 요청을 분석하고 'legal', 'medical' 또는 'technical'로 분류한 다음,
+            도구로 제공된 해당 전문가에게 요청을 그대로 전달하세요.
+            마지막으로 전문가로부터 받은 답변을 수정 없이 반환하세요.
+
+            사용자 요청: '{{it}}'.
+            """)
+        String askToExpert(String request);
+    }
+
+    interface MedicalExpert {
+
+        @dev.langchain4j.service.UserMessage("""
+            당신은 의료 전문가입니다.
+            다음 사용자 요청을 의료적 관점에서 분석하고 가능한 최상의 답변을 제공하세요.
+            사용자 요청: {{it}}.
+            """)
+        @Tool("의료 전문가")
+        String medicalRequest(String request);
+    }
+
+    interface LegalExpert {
+
+        @dev.langchain4j.service.UserMessage("""
+            당신은 법률 전문가입니다.
+            다음 사용자 요청을 법적 관점에서 분석하고 가능한 최상의 답변을 제공하세요.
+            사용자 요청: {{it}}.
+            """)
+        @Tool("법률 전문가")
+        String legalRequest(String request);
+    }
+
+    interface TechnicalExpert {
+
+        @dev.langchain4j.service.UserMessage("""
+            당신은 기술 전문가입니다.
+            다음 사용자 요청을 기술적 관점에서 분석하고 가능한 최상의 답변을 제공하세요.
+            사용자 요청: {{it}}.
+            """)
+        @Tool("기술 전문가")
+        String technicalRequest(String request);
+    }
+```
+
+`RouterAgent`는 특정 분야의 전문가인 3개의 다른 AI 서비스를 도구로 사용하도록 구성하여, 사용자 요청을 그들 중 하나에게 라우팅할 수 있습니다.
+
+```java
+MedicalExpert medicalExpert = AiServices.builder(MedicalExpert.class)
+        .chatModel(model)
+        .build();
+LegalExpert legalExpert = AiServices.builder(LegalExpert.class)
+        .chatModel(model)
+        .build();
+TechnicalExpert technicalExpert = AiServices.builder(TechnicalExpert.class)
+        .chatModel(model)
+        .build();
+
+RouterAgent routerAgent = AiServices.builder(RouterAgent.class)
+        .chatModel(model)
+        .tools(medicalExpert, legalExpert, technicalExpert)
+        .build();
+
+routerAgent.askToExpert("다리가 부러졌는데 어떻게 해야 하나요");
+```
+
+:::note
+AI 서비스를 다른 AI 서비스의 도구로 사용하는 것은 복잡한 에이전트 시스템을 구축할 수 있는 강력한 기능입니다. 그러나 이 접근 방식에는 인지해야 할 몇 가지 관련 단점이 있습니다:
+- 이 구현은 LLM이 사용자 요청을 수정 없이 도구 호출로 복사-붙여넣기해야 하며, 이는 오류가 발생하기 쉬운 작업일 수 있습니다.
+- 도구로서 다른 LLM을 호출하는 LLM은 다른 도구 호출과 마찬가지로 응답을 재처리해야 하며, 이는 시간과 토큰 측면에서 낭비적인 계산일 수 있습니다.
+- 에이전트-도구는 완전히 분리된 AI 서비스이므로 호출하는 에이전트의 채팅 메모리에 접근할 수 없어, 더 정보에 입각한 답변을 제공하는 데 채팅 메모리를 사용할 수 없습니다.
+:::
+
+
+### `@Tool`
+`@Tool`로 어노테이션되고 AI Service 빌드 중에 _명시적으로_ 지정된 모든 Java 메서드는 LLM에 의해 실행될 수 있습니다:
+```java
+interface MathGenius {
+
+    String ask(String question);
+}
+
+class Calculator {
+
+    @Tool
+    double add(int a, int b) {
+        return a + b;
+    }
+
+    @Tool
+    double squareRoot(double x) {
+        return Math.sqrt(x);
+    }
+}
+
+MathGenius mathGenius = AiServices.builder(MathGenius.class)
+    .chatModel(model)
+    .tools(new Calculator())
+    .build();
+
+String answer = mathGenius.ask("475695037565의 제곱근은 무엇인가요?");
+
+System.out.println(answer); // 475695037565의 제곱근은 689706.486532입니다.
+```
+
+`ask` 메서드가 호출되면, 앞부분에서 설명한 대로 LLM과 2번의 상호작용이 발생합니다.
+이 상호작용 사이에 `squareRoot` 메서드가 자동으로 호출됩니다.
+
+`@Tool` 어노테이션에는 2개의 선택적 필드가 있습니다:
+- `name`: 도구의 이름. 제공되지 않으면 메서드 이름이 도구 이름으로 사용됩니다.
+- `value`: 도구의 설명.
+
+도구에 따라 LLM은 설명 없이도 잘 이해할 수 있지만
+(예: `add(a, b)`는 명백함),
+일반적으로 명확하고 의미 있는 이름과 설명을 제공하는 것이 좋습니다.
+이렇게 하면 LLM이 주어진 도구를 호출할지 여부와 방법을 결정하는 데 더 많은 정보를 가질 수 있습니다.
+
+### `@P`
+메서드 매개변수는 선택적으로 `@P`로 어노테이션될 수 있습니다.
+
+`@P` 어노테이션에는 2개의 필드가 있습니다
+- `value`: 매개변수의 설명. 필수 필드.
+- `required`: 매개변수가 필수인지 여부, 기본값은 `true`. 선택적 필드.
+
+### `@Description`
+클래스와 필드의 설명은 `@Description` 어노테이션을 사용하여 지정할 수 있습니다:
+
+```java
+@Description("실행할 쿼리")
+class Query {
+
+  @Description("선택할 필드")
+  private List<String> select;
+
+  @Description("필터링할 조건")
+  private List<Condition> where;
+}
+
+@Tool
+Result executeQuery(Query query) {
+  ...
+}
+```
+
+:::note
+`enum` 값에 배치된 `@Description`은 **_효과가 없으며_** 생성된 JSON 스키마에 **_포함되지 않습니다_**:
+```java
+enum Priority {
+
+    @Description("결제 게이트웨이 장애나 보안 침해와 같은 중요한 문제.") // 이것은 무시됩니다
+    CRITICAL,
+
+    @Description("주요 기능 오작동이나 광범위한 중단과 같은 우선순위가 높은 문제.") // 이것은 무시됩니다
+    HIGH,
+
+    @Description("사소한 버그나 외관상 문제와 같은 우선순위가 낮은 문제.") // 이것은 무시됩니다
+    LOW
+}
+```
+:::
+
+### `InvocationParameters`
+AI Service를 호출할 때 도구에 추가 데이터를 전달하려면
+`InvocationParameters`로 할 수 있습니다:
+```java
+
+interface Assistant {
+    String chat(@UserMessage String userMessage, InvocationParameters parameters);
+}
+
+class Tools {
+    @Tool
+    String getWeather(String city, InvocationParameters parameters) {
+        String userId = parameters.get("userId");
+        UserPreferences preferences = getUserPreferences(userId);
+        return weatherService.getWeather(city, preferences.temperatureUnits());
+    }
+}
+
+InvocationParameters parameters = InvocationParameters.from(Map.of("userId", "12345"));
+String response = assistant.chat("런던의 날씨는 어떤가요?", parameters);
+```
+
+이 경우 LLM은 이러한 매개변수를 인식하지 못합니다.
+이들은 LangChain4j와 사용자 코드에만 표시됩니다.
+
+`InvocationParameters`는 다음과 같은 다른 AI Service 컴포넌트 내에서도 액세스할 수 있습니다:
+- [`ToolProvider`](/tutorials/tools#specifying-tools-dynamically): `ToolProviderRequest` 내부
+- [`ToolArgumentsErrorHandler`](/tutorials/tools#handling-tool-arguments-errors)
+및 [`ToolExecutionErrorHandler`](https://docs.langchain4j.dev/tutorials/tools#handling-tool-execution-errors):
+`ToolErrorContext` 내부
+- [RAG 컴포넌트](/tutorials/rag/): `Query` -> `Metadata` 내부
+
+매개변수는 변경 가능하고 스레드 안전한 `Map`에 저장됩니다.
+
+데이터는 AI Service의 단일 호출 중에 AI Service 컴포넌트 간에
+`InvocationParameters` 내부에서 전달될 수 있습니다
+(예: 한 도구에서 다른 도구로 또는 RAG 컴포넌트에서 도구로).
+
+### `@ToolMemoryId`
+AI Service 메서드에 `@MemoryId`로 어노테이션된 매개변수가 있는 경우,
+`@Tool` 메서드의 매개변수도 `@ToolMemoryId`로 어노테이션할 수 있습니다:
+
+```java
+interface Assistant{
+    String chat(@UserMessage String userMessage, @MemoryId memoryId);
+}
+
+class Tools {
+    @Tool
+    String addCalendarEvent(CalendarEvent event, @ToolMemoryId memoryId) {
+        ...
+    }
+}
+
+String answer = assistant.chat("내일 14:00에 Klaus와 미팅이 있습니다", "12345");
+```
+
+AI Service 메서드에 제공된 값은 자동으로 `@Tool` 메서드로 전달됩니다.
+이 기능은 여러 사용자 및/또는 사용자당 여러 채팅/메모리가 있고
+`@Tool` 메서드 내에서 이들을 구별하려는 경우 유용합니다.
+
+### 도구를 동시에 실행하기
+
+기본적으로 LLM이 한 번에 **_여러_** 도구를 호출할 때(병렬 도구 호출이라고도 함),
+AI Service는 이들을 순차적으로 실행합니다. 도구를 동시에 실행하려면
+AI Service를 빌드할 때 `executeToolsConcurrently()` 또는 `executeToolsConcurrently(Executor)`를 호출할 수 있습니다.
+이러한 옵션 중 하나를 활성화하면 도구가 동시에 실행됩니다(한 가지 예외가 있음 - 아래 참조),
+기본 또는 지정된 `Executor`를 사용합니다.
+
+#### `ChatModel` 사용 시:
+- LLM이 여러 도구를 호출하면 `Executor`를 사용하여 별도의 스레드에서 동시에 실행됩니다.
+- LLM이 단일 도구를 호출하면 리소스 낭비를 피하기 위해
+`Executor`가 사용되지 **_않고_** 동일한(호출자) 스레드에서 실행됩니다.
+
+#### `StreamingChatModel` 사용 시:
+- LLM이 여러 도구를 호출하면 `Executor`를 사용하여 별도의 스레드에서 동시에 실행됩니다.
+각 도구는 다른 도구나 응답 스트리밍 완료를 기다리지 않고
+`StreamingChatResponseHandler.onCompleteToolCall(CompleteToolCall)`이
+호출되는 즉시 실행됩니다.
+- LLM이 단일 도구를 호출하면 `Executor`를 사용하여 별도의 스레드에서 실행됩니다.
+그 시점에서는 LLM이 몇 개의 도구를 호출할지 아직 모르기 때문에
+동일한 스레드에서 실행할 수 없습니다.
+
+### 실행된 도구 접근하기
+AI Service 호출 중에 실행된 도구에 액세스하려면
+반환 타입을 `Result` 클래스로 래핑하여 쉽게 할 수 있습니다:
+```java
+interface Assistant {
+
+    Result<String> chat(String userMessage);
+}
+
+Result<String> result = assistant.chat("내 예약 123-456 취소하기");
+
+String answer = result.content();
+List<ToolExecution> toolExecutions = result.toolExecutions();
+
+ToolExecution toolExecution = toolExecutions.get(0);
+ToolExecutionRequest request = toolExecution.request();
+String result = toolExecution.result(); // 텍스트로 된 도구 실행 결과
+Object resultObject = toolExecution.resultObject(); // 도구가 반환한 실제 값
+```
+
+스트리밍 모드에서는 `onToolExecuted` 콜백을 지정하여 이를 수행할 수 있습니다:
+```java
+interface Assistant {
+
+    TokenStream chat(String message);
+}
+
+TokenStream tokenStream = assistant.chat("내 예약 취소하기");
+
+tokenStream
+    .onToolExecuted((ToolExecution toolExecution) -> System.out.println(toolExecution))
+    .onPartialResponse(...)
+    .onCompleteResponse(...)
+    .onError(...)
+    .start();
+```
+
+### 프로그래밍 방식으로 도구 지정하기
+
+AI Services를 사용할 때 도구를 프로그래밍 방식으로도 지정할 수 있습니다.
+이 접근 방식은 도구를 데이터베이스 및 구성 파일과 같은
+외부 소스에서 로드할 수 있으므로 많은 유연성을 제공합니다.
+
+도구 이름, 설명, 매개변수 이름 및 설명은
+모두 `ToolSpecification`을 사용하여 구성할 수 있습니다:
+```java
+ToolSpecification toolSpecification = ToolSpecification.builder()
+        .name("get_booking_details")
+        .description("예약 세부 정보를 반환합니다")
+        .parameters(JsonObjectSchema.builder()
+                .properties(Map.of(
+                        "bookingNumber", JsonStringSchema.builder()
+                                .description("B-12345 형식의 예약 번호")
+                                .build()
+                ))
+                .build())
+        .build();
+```
+
+각 `ToolSpecification`에 대해 LLM이 생성한 도구 실행 요청을
+처리할 `ToolExecutor` 구현을 제공해야 합니다:
+```java
+ToolExecutor toolExecutor = (toolExecutionRequest, memoryId) -> {
+    Map<String, Object> arguments = fromJson(toolExecutionRequest.arguments());
+    String bookingNumber = arguments.get("bookingNumber").toString();
+    Booking booking = getBooking(bookingNumber);
+    return booking.toString();
+};
+```
+
+하나 또는 여러 개의 (`ToolSpecification`, `ToolExecutor`) 쌍이 있으면
+AI Service를 생성할 때 지정할 수 있습니다:
+```java
+Assistant assistant = AiServices.builder(Assistant.class)
+    .chatModel(chatModel)
+    .tools(Map.of(toolSpecification, toolExecutor))
+    .build();
+```
+
+### 동적으로 도구 지정하기
+
+AI 서비스를 사용할 때 각 호출에 대해 동적으로 도구를 지정할 수도 있습니다.
+AI 서비스가 호출될 때마다 호출되어 현재 LLM 요청에 포함되어야 할 도구를
+제공하는 `ToolProvider`를 구성할 수 있습니다.
+`ToolProvider`는 `ToolProviderRequest`를 받고
+(`UserMessage`, 채팅 메모리 ID 및 [`InvocationParameters`](/tutorials/tools#invocationparameters)를 포함)
+`ToolSpecification`에서 `ToolExecutor`로의 `Map` 형태로 도구를 포함하는 `ToolProviderResult`를 반환합니다.
+
+다음은 사용자 메시지에 "booking"이라는 단어가 포함된 경우에만 `get_booking_details` 도구를 추가하는 방법의 예시입니다:
+```java
+ToolProvider toolProvider = (toolProviderRequest) -> {
+    if (toolProviderRequest.userMessage().singleText().contains("booking")) {
+        ToolSpecification toolSpecification = ToolSpecification.builder()
+            .name("get_booking_details")
+            .description("예약 세부 정보를 반환합니다")
+            .parameters(JsonObjectSchema.builder()
+                .addStringProperty("bookingNumber")
+                .build())
+            .build();
+        return ToolProviderResult.builder()
+            .add(toolSpecification, toolExecutor)
+            .build();
+    } else {
+        return null;
+    }
+};
+
+Assistant assistant = AiServices.builder(Assistant.class)
+    .chatModel(model)
+    .toolProvider(toolProvider)
+    .build();
+```
+
+AI 서비스가 동일한 호출에서 프로그래밍 방식과 동적으로 지정된 도구를 모두 사용할 수 있습니다.
+
+### 도구 실행 요청 결과를 즉시 반환하기
+
+기본적으로 도구 실행 요청의 결과는 LLM에 다시 전송되어 이 결과를 사용하고 추가로 재처리합니다. 그러나 일부 상황에서는 해당 도구 실행 요청이 생성한 결과가 이미 AI 서비스 호출의 예상 결과를 나타냅니다. 이 경우 낭비적이고 리소스를 소모하는 LLM의 재처리를 건너뛰고 도구가 즉시/직접 결과를 반환하도록 구성할 수 있습니다. 이는 다음 예제와 같이 `@Tool` 어노테이션의 `returnBehavior` 필드를 구성하여 수행할 수 있습니다:
+
+```java
+class CalculatorWithImmediateReturn {
+
+    @Tool(returnBehavior = ReturnBehavior.IMMEDIATE)
+    double add(int a, int b) {
+        return a + b;
+    }
+}
+```
+
+:::note
+이 기능은 `Result<T>` 반환 타입을 가진 AI Services에서만 지원됩니다. 다른 반환 타입의 AI Service에서 사용하려고 하면 `IllegalConfigurationException`이 발생합니다. `Result<T>`에 대한 자세한 정보는 [반환 타입](/tutorials/ai-services#return-types)을 참조하세요.
+:::
+
+이렇게 하면 다음과 같은 `Assistant` 서비스가
+
+```java
+interface Assistant {
+    Result<String> chat(String userMessage);
+}
+```
+
+위의 `CalculatorWithImmediateReturn` 도구를 사용하도록 구성되면
+
+```java
+Assistant assistant = AiServices.builder(Assistant.class)
+        .chatModel(model)
+        .tools(new CalculatorWithImmediateReturn())
+        .build();
+```
+
+도구 호출에서 직접 응답을 반환합니다. 예를 들어, 다음과 같이 어시스턴트에 프롬프트를 제공하면
+
+```java
+Result<String> result = assistant.chat("37 더하기 87은 얼마인가요?");
+```
+
+null 콘텐츠를 가진 `Result`를 생성하고, `124`의 실제 응답은 `result.toolExecutions()`에서 검색해야 합니다. 즉시 반환이 없으면 LLM은 `add` 도구 실행 요청의 결과를 재처리해야 하므로 다음과 같은 응답을 반환합니다: `37과 87을 더한 결과는 124입니다.`
+
+또한 LLM이 여러 도구를 호출하고 그 중 적어도 하나가 즉시가 아닌 경우 재처리가 발생한다는 점에 유의하세요.
+
+### 오류 처리
+
+#### 도구 이름 오류 처리
+
+LLM이 도구 호출에서 환각을 일으킬 수 있습니다.
+즉, 존재하지 않는 이름의 도구를 사용하도록 요청할 수 있습니다.
+이 경우 기본적으로 LangChain4j는 문제를 보고하는 예외를 발생시키지만,
+이 상황에서 사용할 전략을 AI 서비스에 제공하여
+다른 동작을 구성할 수 있습니다.
+
+이 전략은 사용할 수 없는 도구를 호출하라는 요청을 포함하는 `ToolExecutionRequest`에 대한 결과로 어떤 `ToolExecutionResultMessage`를 생성해야 하는지를 정의하는 `Function<ToolExecutionRequest, ToolExecutionResultMessage>`의 구현입니다. 예를 들어, 다음 예제와 같이 이전에 요청된 도구가 존재하지 않음을 알고 다른 도구 호출을 재시도하도록 LLM을 유도하는 응답을 반환하는 전략으로 AI 서비스를 구성할 수 있습니다:
+
+```java
+AssistantHallucinatedTool assistant = AiServices.builder(AssistantHallucinatedTool.class)
+        .chatModel(chatModel)
+        .tools(new HelloWorld())
+        .hallucinatedToolNameStrategy(toolExecutionRequest -> ToolExecutionResultMessage.from(
+                toolExecutionRequest, "오류: " + toolExecutionRequest.name() + "라는 도구가 없습니다"))
+        .build();
+```
+
+#### 도구 인수 오류 처리
+
+기본적으로 도구 인수에 문제가 있을 때(예: LLM이 유효하지 않은 JSON을 생성),
+AI Service는 도구를 실행할 수 없으므로 예외와 함께 실패합니다.
+
+AI Service에서 `ToolArgumentsErrorHandler`를 구성하여 이 동작을 사용자 정의할 수 있습니다:
+
+```java
+Assistant assistant = AiServices.builder(Assistant.class)
+        .chatModel(chatModel)
+        .tools(tools)
+        .toolArgumentsErrorHandler((error, errorContext) -> ...)
+        .build();
+```
+
+현재 `ToolArgumentsErrorHandler` 내에서 오류를 처리하는 두 가지 방법이 있습니다:
+
+- 예외 발생: AI 서비스 흐름을 중지합니다.
+- 텍스트 메시지 반환(예: 오류 설명): LLM에 다시 전송되어
+  적절하게 응답할 수 있습니다(예: 오류를 수정하고 재시도).
+
+첫 번째 접근 방식의 예:
+
+```java
+Assistant assistant = AiServices.builder(Assistant.class)
+        .chatModel(chatModel)
+        .tools(tools)
+        .toolArgumentsErrorHandler((error, errorContext) -> { throw MyCustomException(error); })
+        .build();
+
+try {
+    assistant.chat(...);
+} catch (MyCustomException e) {
+    // e 처리
+}
+```
+
+두 번째 접근 방식의 예:
+
+```java
+Assistant assistant = AiServices.builder(Assistant.class)
+        .chatModel(chatModel)
+        .tools(tools)
+        .toolArgumentsErrorHandler((error, errorContext) -> ToolErrorHandlerResult.text("도구 인수에 문제가 있습니다: " + error.getMessage()))
+        .build();
+```
+
+#### 도구 실행 오류 처리
+
+기본적으로 `@Tool`로 어노테이션된 메서드가 `Exception`을 발생시키면,
+`Exception`의 메시지(`e.getMessage()`)가 도구 실행 결과로 LLM에 전송됩니다.
+이를 통해 LLM은 필요하다고 판단되면 실수를 수정하고 재시도할 수 있습니다.
+
+AI Service에서 `ToolExecutionErrorHandler`를 구성하여 이 동작을 사용자 정의할 수 있습니다:
+
+```java
+Assistant assistant = AiServices.builder(Assistant.class)
+        .chatModel(chatModel)
+        .tools(tools)
+        .toolExecutionErrorHandler((error, errorContext) -> ToolErrorHandlerResult.text("도구 실행에 문제가 있습니다: " + error.getMessage()))
+        .build();
+```
+
+`ToolArgumentsErrorHandler`와 마찬가지로 `ToolExecutionErrorHandler`에서 오류를 처리하는 두 가지 방법이 있습니다:
+예외를 발생시키거나 텍스트 메시지를 반환합니다.

@@ -1,0 +1,289 @@
+---
+sidebar_position: 7
+---
+
+# 도구 (함수 호출)
+
+일부 LLM은 텍스트 생성 외에도 액션을 트리거할 수 있습니다.
+
+:::note
+도구를 지원하는 모든 LLM은 [여기](/integrations/language-models)에서 확인할 수 있습니다 ("Tools" 열 참조).
+:::
+
+:::note
+모든 LLM이 도구를 똑같이 잘 지원하는 것은 아닙니다.
+도구를 이해하고, 선택하고, 올바르게 사용하는 능력은 특정 모델과 그 기능에 크게 의존합니다.
+일부 모델은 도구를 전혀 지원하지 않을 수 있으며, 다른 모델들은 신중한 프롬프트 엔지니어링이나
+추가적인 시스템 지시사항이 필요할 수 있습니다.
+:::
+
+"도구(tools)" 또는 "함수 호출(function calling)"이라는 개념이 있습니다.
+이를 통해 LLM은 필요한 경우 개발자가 정의한 하나 이상의 사용 가능한 도구를 호출할 수 있습니다.
+도구는 무엇이든 될 수 있습니다: 웹 검색, 외부 API 호출, 또는 특정 코드 조각의 실행 등.
+LLM은 실제로 도구를 직접 호출할 수는 없습니다. 대신 응답에서 특정 도구를 호출하려는 의도를
+표현합니다 (일반 텍스트로 응답하는 대신).
+개발자로서 우리는 제공된 인수로 이 도구를 실행하고 도구 실행 결과를 다시 보고해야 합니다.
+
+예를 들어, LLM 자체는 수학을 잘하지 못한다는 것을 알고 있습니다.
+사용 사례에 가끔 수학 계산이 포함된다면, LLM에 "수학 도구"를 제공할 수 있습니다.
+LLM에 대한 요청에서 하나 이상의 도구를 선언하면,
+적절하다고 판단될 경우 그 중 하나를 호출할 수 있습니다.
+수학 질문과 수학 도구 세트가 주어지면, LLM은 질문에 적절하게 답하기 위해
+먼저 제공된 수학 도구 중 하나를 호출해야 한다고 결정할 수 있습니다.
+
+실제로 어떻게 작동하는지 살펴보겠습니다 (도구가 있는 경우와 없는 경우):
+
+도구가 없는 메시지 교환 예시:
+```
+Request:
+- messages:
+    - UserMessage:
+        - text: What is the square root of 475695037565?
+
+Response:
+- AiMessage:
+    - text: The square root of 475695037565 is approximately 689710.
+```
+근사치이지만 정확하지 않습니다.
+
+다음 도구들을 사용한 메시지 교환 예시:
+```java
+@Tool("2개의 주어진 숫자를 더합니다")
+double sum(double a, double b) {
+    return a + b;
+}
+
+@Tool("주어진 숫자의 제곱근을 반환합니다")
+double squareRoot(double x) {
+    return Math.sqrt(x);
+}
+```
+
+```
+Request 1:
+- messages:
+    - UserMessage:
+        - text: What is the square root of 475695037565?
+- tools:
+    - sum(double a, double b): 2개의 주어진 숫자를 더합니다
+    - squareRoot(double x): 주어진 숫자의 제곱근을 반환합니다
+
+Response 1:
+- AiMessage:
+    - toolExecutionRequests:
+        - squareRoot(475695037565)
+
+
+... 여기서 "475695037565" 인수로 squareRoot 메서드를 실행하고 결과로 "689706.486532"를 얻습니다 ...
+
+
+Request 2:
+- messages:
+    - UserMessage:
+        - text: What is the square root of 475695037565?
+    - AiMessage:
+        - toolExecutionRequests:
+            - squareRoot(475695037565)
+    - ToolExecutionResultMessage:
+        - text: 689706.486532
+
+Response 2:
+- AiMessage:
+    - text: The square root of 475695037565 is 689706.486532.
+```
+
+보시다시피, LLM이 도구에 접근할 수 있을 때 적절한 경우 그 중 하나를 호출하기로 결정할 수 있습니다.
+
+이것은 매우 강력한 기능입니다.
+이 간단한 예제에서는 LLM에 기본적인 수학 도구를 제공했지만,
+예를 들어 `googleSearch`와 `sendEmail` 도구를 제공하고
+"내 친구가 AI 분야의 최신 뉴스를 알고 싶어합니다. 요약을 friend@email.com으로 보내주세요"와 같은 쿼리를 제공한다면,
+`googleSearch` 도구를 사용하여 최신 뉴스를 찾은 다음,
+요약하고 `sendEmail` 도구를 사용하여 이메일로 요약을 보낼 수 있습니다.
+
+:::note
+LLM이 올바른 인수로 올바른 도구를 호출할 가능성을 높이려면,
+명확하고 모호하지 않은 다음 정보를 제공해야 합니다:
+- 도구의 이름
+- 도구가 하는 일과 언제 사용해야 하는지에 대한 설명
+- 모든 도구 매개변수에 대한 설명
+
+좋은 경험 법칙: 사람이 도구의 목적과 사용 방법을 이해할 수 있다면,
+LLM도 이해할 가능성이 높습니다.
+:::
+
+LLM은 언제 도구를 호출하고 어떻게 호출할지를 감지하도록 특별히 파인튜닝되어 있습니다.
+일부 모델은 한 번에 여러 도구를 호출할 수도 있습니다. 예를 들어,
+[OpenAI](https://platform.openai.com/docs/guides/function-calling/parallel-function-calling).
+
+:::note
+모든 모델이 도구를 지원하는 것은 아닙니다.
+어떤 모델이 도구를 지원하는지 보려면 [이](https://docs.langchain4j.dev/integrations/language-models/) 페이지의 "Tools" 열을 참조하세요.
+:::
+
+:::note
+도구/함수 호출은 [JSON 모드](/tutorials/ai-services#json-mode)와 동일하지 않습니다.
+:::
+
+# 2가지 추상화 레벨
+
+LangChain4j는 도구 사용을 위한 두 가지 수준의 추상화를 제공합니다:
+- 저수준: `ChatModel`과 `ToolSpecification` API 사용
+- 고수준: [AI Services](/tutorials/ai-services)와 `@Tool` 어노테이션이 달린 Java 메서드 사용
+
+## 저수준 도구 API
+
+저수준에서는 `ChatModel`의 `chat(ChatRequest)` 메서드를 사용할 수 있습니다.
+유사한 메서드가 `StreamingChatModel`에도 있습니다.
+
+`ChatRequest`를 생성할 때 하나 이상의 `ToolSpecification`을 지정할 수 있습니다.
+
+`ToolSpecification`은 도구에 대한 모든 정보를 포함하는 객체입니다:
+- 도구의 `name`
+- 도구의 `description`
+- 도구의 `parameters`와 그 설명
+
+도구에 대해 가능한 한 많은 정보를 제공하는 것이 권장됩니다:
+명확한 이름, 포괄적인 설명, 각 매개변수에 대한 설명 등.
+
+### 도구 사양 생성하기
+
+`ToolSpecification`을 생성하는 두 가지 방법이 있습니다:
+
+1. 수동으로
+```java
+ToolSpecification toolSpecification = ToolSpecification.builder()
+    .name("getWeather")
+    .description("주어진 도시의 날씨 예보를 반환합니다")
+    .parameters(JsonObjectSchema.builder()
+        .addStringProperty("city", "날씨 예보를 반환할 도시")
+        .addEnumProperty("temperatureUnit", List.of("CELSIUS", "FAHRENHEIT"))
+        .required("city") // 필수 프로퍼티는 명시적으로 지정해야 합니다
+        .build())
+    .build();
+```
+
+`JsonObjectSchema`에 대한 자세한 정보는 [여기](/tutorials/structured-outputs#jsonobjectschema)에서 확인할 수 있습니다.
+
+2. 헬퍼 메서드 사용:
+- `ToolSpecifications.toolSpecificationsFrom(Class)`
+- `ToolSpecifications.toolSpecificationsFrom(Object)`
+- `ToolSpecifications.toolSpecificationFrom(Method)`
+
+```java
+class WeatherTools {
+
+    @Tool("주어진 도시의 날씨 예보를 반환합니다")
+    String getWeather(
+            @P("날씨 예보를 반환할 도시") String city,
+            TemperatureUnit temperatureUnit
+    ) {
+        ...
+    }
+}
+
+List<ToolSpecification> toolSpecifications = ToolSpecifications.toolSpecificationsFrom(WeatherTools.class);
+```
+
+### `ChatModel` 사용하기
+
+`List<ToolSpecification>`이 있으면 모델을 호출할 수 있습니다:
+```java
+ChatRequest request = ChatRequest.builder()
+    .messages(UserMessage.from("내일 런던의 날씨는 어떨까요?"))
+    .toolSpecifications(toolSpecifications)
+    .build();
+ChatResponse response = model.chat(request);
+AiMessage aiMessage = response.aiMessage();
+```
+
+LLM이 도구를 호출하기로 결정하면, 반환된 `AiMessage`는
+`toolExecutionRequests` 필드에 데이터를 포함합니다.
+이 경우 `AiMessage.hasToolExecutionRequests()`는 `true`를 반환합니다.
+LLM에 따라 하나 또는 여러 개의 `ToolExecutionRequest` 객체를 포함할 수 있습니다
+(일부 LLM은 여러 도구를 병렬로 호출하는 것을 지원합니다).
+
+각 `ToolExecutionRequest`는 다음을 포함해야 합니다:
+- 도구 호출의 `id`. 일부 LLM 제공업체(예: Google, Ollama)는 이 ID를 생략할 수 있습니다.
+- 호출할 도구의 `name`, 예: `getWeather`
+- `arguments`, 예: `{ "city": "London", "temperatureUnit": "CELSIUS" }`
+
+`ToolExecutionRequest`의 정보를 사용하여 도구를 수동으로 실행해야 합니다.
+
+도구 실행 결과를 LLM에 다시 보내려면,
+`ToolExecutionResultMessage`를 생성하고(각 `ToolExecutionRequest`마다 하나씩)
+이전의 모든 메시지와 함께 보내야 합니다:
+```java
+
+String result = "내일 런던에 비가 올 것으로 예상됩니다.";
+ToolExecutionResultMessage toolExecutionResultMessage = ToolExecutionResultMessage.from(toolExecutionRequest, result);
+ChatRequest request2 = ChatRequest.builder()
+        .messages(List.of(userMessage, aiMessage, toolExecutionResultMessage))
+        .toolSpecifications(toolSpecifications)
+        .build();
+ChatResponse response2 = model.chat(request2);
+```
+
+### `StreamingChatModel` 사용하기
+
+`List<ToolSpecification>`이 있으면 모델을 호출할 수 있습니다:
+```java
+ChatRequest request = ChatRequest.builder()
+    .messages(UserMessage.from("내일 런던의 날씨는 어떨까요?"))
+    .toolSpecifications(toolSpecifications)
+    .build();
+
+model.chat(request, new StreamingChatResponseHandler() {
+
+    @Override
+    public void onPartialResponse(String partialResponse) {
+        System.out.println("onPartialResponse: " + partialResponse);
+    }
+
+    @Override
+    public void onPartialToolCall(PartialToolCall partialToolCall) {
+        System.out.println("onPartialToolCall: " + partialToolCall);
+    }
+
+    @Override
+    public void onCompleteToolCall(CompleteToolCall completeToolCall) {
+        System.out.println("onCompleteToolCall: " + completeToolCall);
+    }
+
+    @Override
+    public void onCompleteResponse(ChatResponse completeResponse) {
+        System.out.println("onCompleteResponse: " + completeResponse);
+    }
+
+    @Override
+    public void onError(Throwable error) {
+        error.printStackTrace();
+    }
+});
+```
+
+LLM이 도구를 호출하기로 결정하면, `onPartialToolCall(PartialToolCall)` 콜백이
+일반적으로 여러 번 호출된 후 최종적으로 `onCompleteToolCall(CompleteToolCall)` 콜백이
+호출되어 해당 도구 호출의 스트리밍이 완료되었음을 나타냅니다.
+
+:::note
+모든 LLM 제공업체가 부분적인 도구 호출을 스트리밍하는 것은 아닙니다.
+일부 제공업체(예: Bedrock, Google, Mistral, Ollama)는 완전한 도구 호출만 반환합니다.
+이런 경우에는 `onPartialToolCall` 콜백이 호출되지 않고 `onCompleteToolCall`만 호출됩니다.
+:::
+
+다음은 단일 도구 호출의 스트리밍이 어떻게 보일 수 있는지에 대한 예시입니다:
+```
+onPartialToolCall(index = 0, id = "call_abc", name = "get_weather", partialArguments = "{\"")
+onPartialToolCall(index = 0, id = "call_abc", name = "get_weather", partialArguments = "city")
+onPartialToolCall(index = 0, id = "call_abc", name = "get_weather", partialArguments = ""\":\"")
+onPartialToolCall(index = 0, id = "call_abc", name = "get_weather", partialArguments = "London")
+onPartialToolCall(index = 0, id = "call_abc", name = "get_weather", partialArguments = "\"}")
+onCompleteToolCall(index = 0, id = "call_abc", name = "get_weather", arguments = "{\"city\":\"London\"}")
+```
+
+LLM이 여러 도구 호출을 시작하면 `index`가 증가하여 서로 다른 `PartialToolCall`들과
+최종 `CompleteToolCall`을 연결할 수 있습니다.
+
+완전한 응답 스트리밍이 끝나고 `onCompleteResponse(ChatResponse)`가 호출되면,
+`ChatResponse` 내부의 `AiMessage`는 스트리밍 중에 발생한 모든 도구 호출을 포함합니다.
